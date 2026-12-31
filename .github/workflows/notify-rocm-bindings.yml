@@ -1,0 +1,57 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Tells rocm-systems that a header its Python bindings are generated from
+# changed on amd-staging. Its python-bindings-compiler.yml then generates the
+# compiler bindings at this commit and reports the outcome, without opening a
+# PR: the bindings follow TheRock's amd-llvm pin, and this is the early
+# warning for the next bump.
+name: Notify rocm-systems of binding header changes
+
+on:
+  push:
+    branches:
+      - amd-staging
+    paths:
+      - 'llvm/include/llvm-c/**'
+      - 'clang/include/clang-c/**'
+      - 'clang/bindings/python/clang/**'
+      - 'amd/comgr/include/**'
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    if: github.repository_owner == 'ROCm'
+    runs-on: ubuntu-26.04
+    steps:
+      - name: List the changed headers
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE}...${GITHUB_SHA}" \
+            --jq '[.files[].filename
+                   | select(test("^(llvm/include/llvm-c|clang/include/clang-c|clang/bindings/python/clang|amd/comgr/include)/"))]' \
+            > paths.json
+          cat paths.json
+
+      - name: Get a rocm-systems token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.ROCM_SYSTEMS_APP_ID }}
+          private-key: ${{ secrets.ROCM_SYSTEMS_APP_PRIVATE_KEY }}
+          owner: ROCm
+          repositories: rocm-systems
+          permission-contents: write
+
+      - name: Dispatch llvm-headers-changed
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          jq -n --arg sha "${GITHUB_SHA}" --slurpfile paths paths.json \
+            '{event_type: "llvm-headers-changed", client_payload: {sha: $sha, paths: $paths[0]}}' \
+            | gh api repos/ROCm/rocm-systems/dispatches --input -
